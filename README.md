@@ -1,1 +1,68 @@
-# SkyGlass
+# SkyGlass ✈️
+
+A live flight tracker and aviation weather app for iOS, in the spirit of Flightradar24 + Flighty, styled with the iOS 26 **Liquid Glass** look. On iOS 17–25 it falls back to frosted materials.
+
+- **SwiftUI + Observation**, async/await, MVVM-style stores
+- **Min iOS 17**, best on iOS 26 (Liquid Glass)
+- **No API keys, no backend, no extensions.** It sideloads cleanly as an unsigned IPA re-signed by AppDB or a similar service.
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Live map | Aircraft from **adsb.lol** (default), **adsb.fi**, **airplanes.live** (optional key) or **OpenSky**, with automatic fallback. Polls only the current map viewport, backs off exponentially on errors, honours HTTP 429 Retry-After and pauses in the background. Positions are dead-reckoned every second (turn-rate aware) so planes glide smoothly between polls. Icons are rotated to track and coloured by altitude, and emergencies get a red ring. |
+| 3D | MapKit with realistic elevation (Standard / Hybrid / Satellite), a pitched 3D camera toggle, and a **follow-a-plane** chase camera. There is also a **SceneKit 3D aircraft view**: a procedurally built low-poly airliner that pitches from vertical rate and banks from roll, or from turn rate when roll is missing. |
+| Overhead | Aircraft within 60 nm of you, sorted by distance, with a compass arrow (adjusted for device heading), bearing and **elevation angle** (curvature corrected). |
+| Flight detail | Callsign, registration, type, altitude/FL, speed, vertical rate, track, squawk, Mach, wind and OAT from ADS-B. **Route** with origin/destination and a progress bar with ETA comes from adsbdb.com. Includes the **track trail** and an **aircraft photo** from planespotters.net, with photographer credit and a link back as their terms require. |
+| Search & filters | Searches callsign, registration or hex locally, then globally through the API. Filters cover altitude band, type codes, military only, emergency squawks only (7500/7600/7700), helicopters and hiding ground traffic. |
+| Favorites & tracking | Star aircraft, or track flights to get **local notifications** on emergency squawks, take-off and landing. Tracked flights outside the viewport are looked up by hex every 30 s while the app is open. |
+| Weather | Fluid Meteo-inspired **animated MeshGradient** backgrounds (Canvas blobs on iOS 17) that change with the conditions and day/night. Open-Meteo current, 24 h and 10-day forecasts, plus aviation panels for surface wind and gusts, 850 hPa wind, low/mid/high cloud, visibility and QNH. Shows the **METAR of the nearest airport** with its flight category (aviationweather.gov) and an animated **RainViewer radar** with aircraft overlaid. |
+| Flight card | A shareable boarding-pass-*styled* keepsake built from a real tracked flight, with editable name, seat, gate and cabin, exported as an image through ImageRenderer + ShareLink. **Safety by design:** it has no BCBP, PDF417 or Aztec barcode, only decorative non-encoding stripes plus a QR code linking to the flight's public live-tracking page. It always shows a "NOVELTY · NOT A TRAVEL DOCUMENT" mark and uses no airline logos. |
+| Settings | Units (kt/km/h/mph, ft/m, nm/km/mi, °C/°F), map style, appearance, data source with fallback, refresh rate (3–60 s), trails, labels, max aircraft, and an About page with data attribution. |
+
+## Project layout
+
+```
+SkyGlass/
+├── project.yml                     XcodeGen spec (app + unit tests)
+├── Package.swift                   SwiftPM package for Core only (swift test on Linux/macOS)
+├── .github/workflows/build-ipa.yml CI: core tests + unsigned IPA artifact
+├── SkyGlass/
+│   ├── App/                        SkyGlassApp, RootView (tabs, offline banner)
+│   ├── Core/                       Platform-neutral, unit-tested
+│   │   ├── Models/                 Aircraft, ADSBv2, OpenSky, Route (adsbdb), Photo, Weather, METAR, RainViewer
+│   │   ├── Geo/                    Geo maths, AltitudeColor, Units
+│   │   └── Logic/                  AircraftFilter/Search, PollingPolicy, TrackHistory/FlightEvents, CardPattern
+│   ├── DesignSystem/               Glass.swift (Liquid Glass + fallback), Theme
+│   ├── Services/                   HTTPClient, AircraftProviders, EnrichmentService, Location, Network, Notifications, Log
+│   ├── Stores/                     AircraftStore, SettingsStore, LibraryStore
+│   ├── Features/
+│   │   ├── Map/                    LiveMapView, AircraftMarker, Aircraft3DView, OverheadView
+│   │   ├── Detail/                 FlightDetailSheet
+│   │   ├── Search/                 SearchView, FilterSheet
+│   │   ├── Tracked/                TrackedView
+│   │   ├── Weather/                WeatherView, WeatherStore, FluidBackground, RadarMapView
+│   │   ├── Card/                   FlightCardView, FlightCardEditor
+│   │   └── Settings/               SettingsView, AboutView
+│   └── Resources/                  Assets.xcassets (AppIcon 1024 universal, AccentColor); Info.plist is generated by XcodeGen
+└── Tests/SkyGlassCoreTests/        25 tests + real JSON captured from the live APIs
+```
+
+## Build
+
+You don't need a Mac. See **[SETUP.md](SETUP.md)**: push to GitHub, run the workflow, download the unsigned 'SkyGlass.ipa' artifact and sign it with AppDB. If you do have a Mac, run 'xcodegen generate' and open the project.
+
+Run the core tests anywhere Swift is installed:
+
+```bash
+swift test
+```
+
+## Notes and limits
+
+- Live Activities and widgets are **not included**. They need a widget extension and an App Group, which complicates unsigned sideloading. The app is fully functional without them.
+- Notifications fire while the app is open or was recently backgrounded. There is no push server.
+- Routes come from a community database (adsbdb), so they can be wrong for repurposed callsigns. The app shows a warning when the plane isn't near the great-circle route.
+- Not for navigation or operational use.
+
+Data sources and their terms are listed in **[DATA_SOURCES.md](DATA_SOURCES.md)**.

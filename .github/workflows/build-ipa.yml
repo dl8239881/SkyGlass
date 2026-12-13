@@ -1,0 +1,109 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: Core unit tests (Linux, real API fixtures)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+      - name: swift test
+        run: swift test
+
+  build:
+    name: Build unsigned SkyGlass.ipa
+    # macos-15 images ship several Xcodes including Xcode 26.x (needed for Liquid Glass APIs).
+    # The code also compiles with Xcode 16 (Liquid Glass falls back to materials).
+    # If GitHub has made macos-26 generally available you can switch to it.
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then XCODE=/Applications/Xcode.app; fi
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: Ensure iOS platform is installed
+        run: |
+          if ! xcodebuild -showsdks | grep -q iphoneos; then
+            echo "iOS SDK missing - downloading platform"
+            xcodebuild -downloadPlatform iOS
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build for generic iOS device (no signing)
+        run: |
+          mkdir -p build
+          set +e
+          xcodebuild \
+            -project SkyGlass.xcodeproj \
+            -scheme SkyGlass \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build > build/xcodebuild.log 2>&1
+          STATUS=$?
+          set -e
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build/xcodebuild.log | head -80 || true
+          if [ $STATUS -ne 0 ] || [ ! -d build/DerivedData/Build/Products/Release-iphoneos/SkyGlass.app ]; then
+            echo "::error::Build failed - download the xcodebuild-log artifact"
+            tail -60 build/xcodebuild.log
+            exit 1
+          fi
+
+      - name: Package Payload into unsigned IPA
+        run: |
+          rm -rf Payload SkyGlass-unsigned.ipa
+          mkdir Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/SkyGlass.app Payload/
+          rm -rf Payload/SkyGlass.app/_CodeSignature
+          zip -qry SkyGlass-unsigned.ipa Payload
+          ls -lh SkyGlass-unsigned.ipa
+          unzip -l SkyGlass-unsigned.ipa | head -20
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkyGlass-unsigned-ipa
+          path: SkyGlass-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
