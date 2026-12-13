@@ -13,7 +13,8 @@ concurrency:
 jobs:
   core-tests:
     name: Core unit tests (Linux, real API fixtures)
-    runs-on: ubuntu-latest
+    # ubuntu-latest is 26.04, which swift-actions/setup-swift@v2 rejects.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
