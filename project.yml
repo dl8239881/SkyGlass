@@ -8,6 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -54,6 +55,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSLocationWhenInUseUsageDescription: "SkyGlass uses your location to show aircraft flying overhead, centre the live map and fetch local weather and the nearest airport METAR."
         NSLocationAlwaysAndWhenInUseUsageDescription: "SkyGlass only uses your location while the app is open, to show aircraft overhead and local weather."
+        NSPhotoLibraryAddUsageDescription: "SkyGlass saves the novelty flight card image to your photo library. The card is not a travel document."
         UIUserInterfaceStyle: Automatic
   SkyGlassTests:
     type: bundle.unit-test

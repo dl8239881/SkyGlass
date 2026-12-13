@@ -152,17 +152,46 @@ public struct ADSBv2Aircraft: Decodable, Sendable, Hashable {
 public struct LossyArray<Element: Decodable>: Decodable {
     public var elements: [Element]
 
-    private struct Skip: Decodable { init(from decoder: Decoder) throws {} }
+    /// Consumes one JSON value of any shape, including null, so the array index always advances.
+    private struct Skip: Decodable {
+        private struct AnyKey: CodingKey {
+            var stringValue: String
+            var intValue: Int?
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { self.stringValue = "\(intValue)"; self.intValue = intValue }
+        }
+
+        init(from decoder: Decoder) throws {
+            if var unkeyed = try? decoder.unkeyedContainer() {
+                while !unkeyed.isAtEnd {
+                    let index = unkeyed.currentIndex
+                    if (try? unkeyed.decode(Skip.self)) == nil || unkeyed.currentIndex == index { break }
+                }
+                return
+            }
+            if let keyed = try? decoder.container(keyedBy: AnyKey.self) {
+                for key in keyed.allKeys { _ = try? keyed.decode(Skip.self, forKey: key) }
+                return
+            }
+            let single = try decoder.singleValueContainer()
+            if single.decodeNil() { return }
+            if (try? single.decode(Bool.self)) != nil { return }
+            if (try? single.decode(Double.self)) != nil { return }
+            if (try? single.decode(String.self)) != nil { return }
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
         var result: [Element] = []
         result.reserveCapacity(container.count ?? 0)
         while !container.isAtEnd {
+            let index = container.currentIndex
             if let value = try? container.decode(Element.self) {
                 result.append(value)
-            } else {
-                _ = try? container.decode(Skip.self)
+            } else if (try? container.decode(Skip.self)) == nil || container.currentIndex == index {
+                // A value that cannot be skipped would otherwise spin forever on the main thread.
+                break
             }
         }
         elements = result

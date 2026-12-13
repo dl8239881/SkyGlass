@@ -24,6 +24,7 @@ struct LiveMapView: View {
             .ignoresSafeArea(edges: .bottom)
 
             topBar
+            loadError
         }
         .overlay(alignment: .bottomTrailing) { controls.padding(.trailing, 14).padding(.bottom, 24) }
         .overlay(alignment: .bottomLeading) {
@@ -51,7 +52,13 @@ struct LiveMapView: View {
         }
         .onAppear {
             location.request()
+            // Don't wait for the map camera. A just-opened map of Australia is centred
+            // on the continent, not on the phone, so the first query missed Perth.
+            store.noteUserLocation(location.point ?? GeoPoint(latitude: -31.95, longitude: 115.86))
             store.start()
+        }
+        .onChange(of: location.location) { _, loc in
+            if let loc { store.noteUserLocation(GeoPoint(loc.coordinate)) }
         }
         .onChange(of: store.selectedHex) { _, hex in if hex != nil { detailHex = hex } }
         .task(id: followHex) { await followLoop() }
@@ -136,7 +143,7 @@ struct LiveMapView: View {
             case .loading: return ("Loading", .secondary)
             case .live: return ("\(store.visible.count)", .green)
             case .stale: return ("Stale", .orange)
-            case .failed: return ("Error", .red)
+            case .failed: return ("Retry", .red)
             }
         }()
         return Button { store.refreshNow() } label: {
@@ -149,6 +156,22 @@ struct LiveMapView: View {
         .buttonStyle(.plain)
         .glassCapsule(interactive: true)
         .accessibilityLabel("Data status \(text). Tap to refresh.")
+    }
+
+    @ViewBuilder
+    private var loadError: some View {
+        if case .failed(let msg) = store.state {
+            Button { store.refreshNow() } label: {
+                Label(msg, systemImage: "arrow.clockwise")
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(2)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+            }
+            .buttonStyle(.plain)
+            .glassCapsule(tint: .red)
+            .padding(.horizontal, 24)
+            .padding(.top, 62)
+        }
     }
 
     private var controls: some View {
@@ -190,9 +213,16 @@ struct LiveMapView: View {
 
     private func toggle3D() {
         is3D.toggle()
-        let center = lastCenter ?? location.location?.coordinate ?? CLLocationCoordinate2D(latitude: -31.95, longitude: 115.86)
+        // The live camera may be framed on the whole continent. Pitching that view
+        // leaves the terrain looking flat and the user nowhere near the 3D camera.
+        let center = location.location?.coordinate
+            ?? lastCenter
+            ?? CLLocationCoordinate2D(latitude: -31.95, longitude: 115.86)
         withAnimation(.smooth(duration: 1)) {
-            position = .camera(MapCamera(centerCoordinate: center, distance: is3D ? 25_000 : 150_000, heading: 0, pitch: is3D ? 65 : 0))
+            position = .camera(MapCamera(centerCoordinate: center,
+                                         distance: is3D ? 40_000 : 140_000,
+                                         heading: 0,
+                                         pitch: is3D ? 58 : 0))
         }
     }
 

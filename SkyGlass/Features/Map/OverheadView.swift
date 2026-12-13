@@ -26,10 +26,11 @@ struct OverheadView: View {
         }
         .onAppear {
             location.request()
-            if let p = location.point { store.updateViewport(center: p, latitudeDelta: 1.0, longitudeDelta: 1.0) }
+            if let p = location.point { store.noteUserLocation(p) }
+            else { store.noteUserLocation(GeoPoint(latitude: -31.95, longitude: 115.86)) }
         }
         .onChange(of: location.location) { _, loc in
-            if let loc { store.updateViewport(center: GeoPoint(loc.coordinate), latitudeDelta: 1.0, longitudeDelta: 1.0) }
+            if let loc { store.noteUserLocation(GeoPoint(loc.coordinate)) }
         }
         .sheet(item: Binding(get: { detailHex.map(IdentifiedHex.init) }, set: { detailHex = $0?.id })) { item in
             FlightDetailSheet(hex: item.id, onFollow: { _ in }).presentationDetents([.medium, .large])
@@ -49,7 +50,20 @@ struct OverheadView: View {
         } else if let me = location.point {
             let rows = rows(me: me, now: now)
             if rows.isEmpty {
-                ContentUnavailableView("Quiet skies", systemImage: "cloud", description: Text("No aircraft within range right now."))
+                switch store.state {
+                case .failed(let msg):
+                    ContentUnavailableView {
+                        Label("Couldn't load aircraft", systemImage: "airplane.circle")
+                    } description: {
+                        Text(msg)
+                    } actions: {
+                        Button("Retry") { store.refreshNow() }.glassButton(prominent: true)
+                    }
+                case .idle, .loading:
+                    ProgressView("Looking overhead…")
+                case .live, .stale:
+                    ContentUnavailableView("Quiet skies", systemImage: "cloud", description: Text("No aircraft within 60 nm right now."))
+                }
             } else {
                 List(rows) { r in
                     Button { detailHex = r.id; store.selectedHex = r.id } label: { row(r) }

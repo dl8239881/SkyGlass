@@ -58,6 +58,12 @@ final class DecoderTests: XCTestCase {
         XCTAssertTrue(ac.allSatisfy { $0.isMilitary })
     }
 
+    func testLossyArraySkipsNull() throws {
+        let json = #"{"ac":[null,{"hex":"abc123","lat":1,"lon":2,"alt_baro":1000},{"not":"aircraft"}],"now":1797193841008}"#
+        let r = try JSONDecoder().decode(ADSBv2Response.self, from: Data(json.utf8))
+        XCTAssertEqual(r.aircraft.map(\.hex), ["abc123"])
+    }
+
     func testLossyArraySkipsGarbage() throws {
         let json = #"{"ac":[{"hex":"abc123","lat":1,"lon":2,"alt_baro":1000},{"lat":"x"},{"hex":"def456","lat":3,"lon":4,"alt_baro":"ground"}],"now":1797193841008}"#
         let r = try JSONDecoder().decode(ADSBv2Response.self, from: Data(json.utf8))

@@ -20,6 +20,12 @@ final class AircraftStore {
     private var policy: PollingPolicy
     private var viewport: ViewportQuery?
     private var lastFetchedViewport: ViewportQuery?
+    /// Aircraft from the on-screen map query. Kept separate so a continent-scale
+    /// viewport cannot erase traffic around the user (and the other way around).
+    private var mapAircraft: [String: Aircraft] = [:]
+    private var nearbyAircraft: [String: Aircraft] = [:]
+    private var userCenter: GeoPoint?
+    private let nearbyRadiusNM = 90.0
     private var pollTask: Task<Void, Never>?
     private var trackedTask: Task<Void, Never>?
     private var isActive = true
@@ -74,7 +80,26 @@ final class AircraftStore {
         start()
     }
 
-    func refreshNow() { wake() }
+    /// Always tracked separately from the map camera. A zoomed-out map of Australia
+    /// is centred far from Perth, so the 250 nm viewport query never contained overhead traffic.
+    func noteUserLocation(_ point: GeoPoint) {
+        let moved = userCenter.map { Geo.distanceNM($0, point) } ?? .infinity
+        userCenter = point
+        if moved > 8 { wake() }
+        start()
+    }
+
+    func refreshNow() {
+        policy = PollingPolicy(baseInterval: settings.refreshInterval)
+        lastFetchedViewport = nil
+        wakeRequested = true
+        if aircraft.isEmpty { state = .loading }
+        pollTask?.cancel()
+        pollTask = nil
+        trackedTask?.cancel()
+        trackedTask = nil
+        start()
+    }
 
     private func wake() { wakeRequested = true }
 
@@ -89,55 +114,84 @@ final class AircraftStore {
 
     // MARK: Polling
 
+    private enum Bucket { case nearby, map }
+
     private func pollLoop() async {
         while !Task.isCancelled {
-            if isActive, let q = viewport {
-                await fetch(q)
+            if isActive {
+                if let u = userCenter {
+                    let radius = min(nearbyRadiusNM, settings.dataSource.maxRadiusNM)
+                    await fetch(ViewportQuery(center: u, radiusNM: radius), bucket: .nearby)
+                }
+                if Task.isCancelled { return }
+                if let q = viewport, mapQueryIsDistinct(q) {
+                    await fetch(q, bucket: .map)
+                }
             }
             policy.baseInterval = settings.refreshInterval
             let delay = policy.nextDelay(source: activeSource)
-            await sleep(viewport == nil ? 1 : delay)
+            await sleep(userCenter == nil && viewport == nil ? 1 : delay)
         }
     }
 
-    private func fetch(_ q: ViewportQuery) async {
+    /// The on-screen camera often frames the whole continent. That query is not a
+    /// substitute for a small disc around the phone.
+    private func mapQueryIsDistinct(_ q: ViewportQuery) -> Bool {
+        guard let user = userCenter else { return true }
+        let close = Geo.distanceNM(q.center, user) < nearbyRadiusNM * 0.45
+        let covered = q.radiusNM <= nearbyRadiusNM * 1.25
+        return !(close && covered)
+    }
+
+    private func fetch(_ q: ViewportQuery, bucket: Bucket) async {
         if aircraft.isEmpty { state = .loading }
         let chain = settings.autoFallback
             ? ProviderFactory.fallbackChain(primary: settings.dataSource, hasAirplanesLiveKey: !settings.airplanesLiveKey.isEmpty)
             : [settings.dataSource]
+        var firstFailure: String?
         var lastError: Error?
         for kind in chain {
+            if Task.isCancelled { return }
             let provider = ProviderFactory.make(kind, airplanesLiveKey: settings.airplanesLiveKey)
             do {
                 let list = try await provider.aircraft(around: q.center, radiusNM: q.requestRadius)
-                apply(list, query: q)
+                store(list, bucket: bucket)
                 activeSource = kind
                 policy.recordSuccess()
-                lastFetchedViewport = q
+                if bucket == .map { lastFetchedViewport = q }
                 state = .live
                 lastUpdated = Date()
+                RequestLog.record(source: kind.displayName, message: nil)
                 Log.aircraft.debug("\(list.count) aircraft from \(kind.displayName, privacy: .public)")
                 return
             } catch is CancellationError {
                 return
             } catch {
                 lastError = error
-                Log.aircraft.error("\(kind.displayName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                let why = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                if firstFailure == nil { firstFailure = "\(kind.displayName): \(why)" }
+                RequestLog.record(source: kind.displayName, message: why)
+                Log.aircraft.error("\(kind.displayName, privacy: .public) failed: \(why, privacy: .public)")
                 if case APIError.offline = error { break }
             }
         }
         policy.recordFailure(retryAfter: (lastError as? APIError)?.retryAfter)
-        let message = (lastError as? LocalizedError)?.errorDescription ?? "Couldn't load aircraft."
-        state = aircraft.isEmpty ? .failed(message) : .stale(message)
+        let message = firstFailure ?? "Couldn't load aircraft."
+        if aircraft.isEmpty {
+            state = .failed(message)
+        } else if bucket == .nearby {
+            state = .stale(message)
+        }
     }
 
-    private func apply(_ list: [Aircraft], query: ViewportQuery) {
+    private func store(_ list: [Aircraft], bucket: Bucket) {
         var next: [String: Aircraft] = [:]
         next.reserveCapacity(list.count)
         let tracked = library.trackedHexes
+        let previous = aircraft
         for a in list {
             if tracked.contains(a.hex) || settings.notifyEmergenciesNearby {
-                for e in FlightEventDetector.events(previous: aircraft[a.hex], current: a) {
+                for e in FlightEventDetector.events(previous: previous[a.hex], current: a) {
                     if tracked.contains(a.hex) || { if case .emergency = e { return true }; return false }() {
                         NotificationManager.shared.notify(event: e, aircraft: a)
                     }
@@ -145,11 +199,19 @@ final class AircraftStore {
             }
             next[a.hex] = a
         }
-        // Keep the selected aircraft briefly if it drops out of the viewport response.
-        if let s = selectedHex, next[s] == nil, let old = aircraft[s], Date().timeIntervalSince(old.positionTimestamp) < 60 {
-            next[s] = old
+        switch bucket {
+        case .map: mapAircraft = next
+        case .nearby: nearbyAircraft = next
         }
-        aircraft = next
+        var merged = mapAircraft
+        for (hex, plane) in nearbyAircraft {
+            if let existing = merged[hex], existing.positionTimestamp > plane.positionTimestamp { continue }
+            merged[hex] = plane
+        }
+        if let s = selectedHex, merged[s] == nil, let old = previous[s], Date().timeIntervalSince(old.positionTimestamp) < 60 {
+            merged[s] = old
+        }
+        aircraft = merged
         history.record(list)
         history.prune(olderThan: Date().addingTimeInterval(-1800))
     }

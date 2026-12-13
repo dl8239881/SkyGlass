@@ -49,6 +49,7 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
+                    NavigationLink("Connection log") { RequestLogView() }
                     NavigationLink("About & data attribution") { AboutView() }
                 }
             }
@@ -58,6 +59,30 @@ struct SettingsView: View {
                 store.refreshNow()
             }
         }
+    }
+}
+
+struct RequestLogView: View {
+    var body: some View {
+        let log = RequestLog.shared
+        List {
+            if log.lines.isEmpty {
+                Text("No request errors yet. A source disappears from this list after it succeeds.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(log.lines) { line in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(line.source).font(.headline)
+                        Spacer()
+                        Text(line.date.formatted(date: .omitted, time: .standard))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Text(line.message).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Connection log")
     }
 }
 

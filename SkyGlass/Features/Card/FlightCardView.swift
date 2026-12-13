@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
+import Photos
 
 /// Novelty boarding-pass-styled flight card.
 ///
@@ -35,30 +36,43 @@ struct FlightCardView: View {
             HStack {
                 Image(systemName: "airplane.circle.fill").font(.title).foregroundStyle(accent)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(data.airlineName).font(.headline)
-                    Text("Flight \(data.flightNumber)").font(.caption).opacity(0.7)
+                    Text(CardText.dash(data.airlineName)).font(.headline).lineLimit(1)
+                    Text("Flight \(CardText.dash(data.flightNumber))").font(.caption).opacity(0.7)
                 }
                 Spacer()
                 Text(data.cabin.uppercased()).font(.caption.weight(.heavy))
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(accent.opacity(0.25), in: Capsule())
             }
-            HStack(alignment: .center) {
-                code(data.originCode, data.originCity, .leading)
-                Spacer()
+            HStack(alignment: .top) {
+                code(data.originCode, data.originCity, data.originName, .leading)
+                Spacer(minLength: 8)
                 VStack(spacing: 2) {
                     Image(systemName: "airplane").font(.title2).foregroundStyle(accent)
-                    Text(data.aircraftType ?? "").font(.caption2).opacity(0.7).lineLimit(1)
+                    Text(CardText.dash(data.aircraftType)).font(.caption2).opacity(0.7).lineLimit(2).multilineTextAlignment(.center)
                 }
-                Spacer()
-                code(data.destinationCode, data.destinationCity, .trailing)
+                .frame(maxWidth: 90)
+                Spacer(minLength: 8)
+                code(data.destinationCode, data.destinationCity, data.destinationName, .trailing)
             }
             HStack {
-                field("Departs", data.departure.formatted(date: .omitted, time: .shortened))
+                field("Departs", time(data.departure))
                 Spacer()
-                field("Arrives", data.arrival?.formatted(date: .omitted, time: .shortened) ?? "—")
+                field("Arrives", time(data.arrival))
                 Spacer()
-                field("Date", data.departure.formatted(.dateTime.day().month(.abbreviated)))
+                field("Date", data.departure.map { $0.formatted(.dateTime.day().month(.abbreviated)) } ?? "—")
+            }
+            HStack {
+                field("Distance", distanceText)
+                Spacer()
+                field("Duration", durationText)
+                Spacer()
+                field("Reg", CardText.dash(data.registration))
+            }
+            if data.departure != nil || data.arrival != nil {
+                Text("Times estimated from position and ground speed")
+                    .font(.system(size: 8, weight: .semibold))
+                    .opacity(0.55)
             }
         }
         .padding(22)
@@ -82,9 +96,8 @@ struct FlightCardView: View {
                         .font(.system(size: 9, weight: .heavy, design: .monospaced))
                         .tracking(1)
                         .foregroundStyle(.orange)
-                    if let reg = data.registration {
-                        Text("Aircraft \(reg) · tracked live with SkyGlass").font(.caption2).opacity(0.6)
-                    }
+                    Text("Aircraft \(CardText.dash(data.registration)) · tracked live with SkyGlass")
+                        .font(.caption2).opacity(0.6)
                 }
                 Spacer(minLength: 0)
                 VStack(spacing: 4) {
@@ -114,11 +127,32 @@ struct FlightCardView: View {
             .allowsHitTesting(false)
     }
 
-    private func code(_ c: String, _ city: String, _ a: HorizontalAlignment) -> some View {
+    private func code(_ c: String, _ city: String, _ name: String, _ a: HorizontalAlignment) -> some View {
         VStack(alignment: a, spacing: 2) {
-            Text(c).font(.system(size: 44, weight: .heavy, design: .rounded))
-            Text(city).font(.caption).opacity(0.75).lineLimit(1)
+            Text(CardText.dash(c)).font(.system(size: 40, weight: .heavy, design: .rounded)).lineLimit(1).minimumScaleFactor(0.6)
+            Text(CardText.dash(city)).font(.caption).opacity(0.85).lineLimit(1)
+            Text(CardText.dash(name)).font(.caption2).opacity(0.65).lineLimit(2)
+                .multilineTextAlignment(a == .trailing ? TextAlignment.trailing : TextAlignment.leading)
         }
+        .frame(maxWidth: 120, alignment: Alignment(horizontal: a, vertical: .center))
+    }
+
+    private func time(_ date: Date?) -> String {
+        date?.formatted(date: .omitted, time: .shortened) ?? "—"
+    }
+
+    private var distanceText: String {
+        guard let nm = data.distanceNM, nm.isFinite, nm > 0 else { return "—" }
+        return nm < 10 ? String(format: "%.1f nm", nm) : "\(Int(nm.rounded())) nm"
+    }
+
+    private var durationText: String {
+        guard let seconds = data.duration, seconds.isFinite, seconds > 0 else { return "—" }
+        let minutes = Int((seconds / 60).rounded())
+        let hours = minutes / 60
+        let mins = minutes % 60
+        if hours > 0 { return "\(hours)h \(mins)m" }
+        return "\(mins)m"
     }
 
     private func field(_ k: String, _ v: String) -> some View {
@@ -174,15 +208,17 @@ struct QRCodeView: View {
 /// Editor + export via ImageRenderer / ShareLink.
 struct FlightCardEditor: View {
     let aircraft: Aircraft
-    let route: FlightRoute?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
+    @State private var route: FlightRoute?
     @State private var data: NoveltyCardData
     @State private var rendered: UIImage?
+    @State private var photoAlert: String?
+    @State private var saving = false
 
     init(aircraft: Aircraft, route: FlightRoute?) {
         self.aircraft = aircraft
-        self.route = route
+        _route = State(initialValue: route)
         _data = State(initialValue: NoveltyCardData.from(aircraft: aircraft, route: route))
     }
 
@@ -202,6 +238,18 @@ struct FlightCardEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .padding()
                     .glassCard()
+                    Button { saveToPhotos() } label: {
+                        Label(saving ? "Saving…" : "Save to Photos", systemImage: "photo")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .glassButton(prominent: true)
+                    .disabled(saving)
+                    if let img = rendered {
+                        ShareLink(item: Image(uiImage: img), preview: SharePreview("\(CardText.dash(data.flightNumber)) flight card", image: Image(uiImage: img))) {
+                            Label("Share", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+                        }
+                        .glassButton()
+                    }
                     Text("This card is a novelty keepsake built from public tracking data. It has no barcode and cannot be used for travel.")
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
@@ -213,19 +261,68 @@ struct FlightCardEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     if let img = rendered {
-                        ShareLink(item: Image(uiImage: img), preview: SharePreview("\(data.flightNumber) flight card", image: Image(uiImage: img))) {
+                        ShareLink(item: Image(uiImage: img), preview: SharePreview("\(CardText.dash(data.flightNumber)) flight card", image: Image(uiImage: img))) {
                             Label("Share", systemImage: "square.and.arrow.up")
                         }
                     }
                 }
             }
+            .alert("Photos", isPresented: Binding(get: { photoAlert != nil }, set: { if !$0 { photoAlert = nil } })) {
+                Button("OK", role: .cancel) { photoAlert = nil }
+            } message: {
+                Text(photoAlert ?? "")
+            }
+            .task { await fillRouteIfNeeded() }
             .task(id: data) { render() }
         }
     }
 
+    /// Pull the adsbdb route if the detail sheet opened the card before enrichment finished.
+    private func fillRouteIfNeeded() async {
+        guard route == nil, let callsign = aircraft.callsign, !callsign.isEmpty else { return }
+        guard let found = await EnrichmentService.shared.route(for: callsign) else { return }
+        route = found
+        let edited = data
+        var next = NoveltyCardData.from(aircraft: aircraft, route: found)
+        next.passengerName = edited.passengerName
+        next.seat = edited.seat
+        next.gate = edited.gate
+        next.cabin = edited.cabin
+        data = next
+    }
+
     @MainActor private func render() {
         let renderer = ImageRenderer(content: FlightCardView(data: data).padding(20).background(Color.black))
-        renderer.scale = max(displayScale, 3)
+        renderer.scale = 3
         rendered = renderer.uiImage
+    }
+
+    @MainActor private func saveToPhotos() {
+        if rendered == nil { render() }
+        guard let img = rendered else {
+            photoAlert = "Couldn't draw the card."
+            return
+        }
+        saving = true
+        let png = img.pngData()
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in
+                    saving = false
+                    photoAlert = "Allow photo access to save the card. SkyGlass only adds a picture; it doesn't read your library."
+                }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                if let png, let image = UIImage(data: png) {
+                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                }
+            } completionHandler: { ok, error in
+                Task { @MainActor in
+                    saving = false
+                    photoAlert = ok ? "Saved to Photos." : (error?.localizedDescription ?? "Couldn't save the card.")
+                }
+            }
+        }
     }
 }

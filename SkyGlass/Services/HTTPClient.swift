@@ -7,6 +7,7 @@ enum APIError: LocalizedError, Equatable {
     case unauthorized
     case decoding(String)
     case transport(String)
+    case timedOut
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +17,7 @@ enum APIError: LocalizedError, Equatable {
         case .unauthorized: return "This source needs an API key."
         case .decoding: return "Unexpected data from the server."
         case .transport(let m): return m
+        case .timedOut: return "Request timed out."
         }
     }
 
@@ -30,6 +32,7 @@ struct HTTPClient: Sendable {
     static let shared = HTTPClient(session: {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 15
+        c.timeoutIntervalForResource = 15
         c.waitsForConnectivity = false
         c.httpAdditionalHeaders = ["User-Agent": HTTPClient.userAgent, "Accept": "application/json"]
         c.urlCache = URLCache(memoryCapacity: 8_000_000, diskCapacity: 30_000_000)
@@ -40,6 +43,7 @@ struct HTTPClient: Sendable {
     static let ephemeral = HTTPClient(session: {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 15
+        c.timeoutIntervalForResource = 15
         c.urlCache = nil
         c.httpAdditionalHeaders = ["User-Agent": HTTPClient.userAgent]
         return URLSession(configuration: c)
@@ -47,7 +51,33 @@ struct HTTPClient: Sendable {
 
     let session: URLSession
 
+    /// Hard ceiling so a stalled socket cannot leave the UI on a spinner.
+    /// The work runs off the caller's actor: URLSession completions queued back onto the
+    /// main actor (where the stores live) can otherwise sit forever while the map is busy.
     func data(_ request: URLRequest) async throws -> Data {
+        var request = request
+        request.timeoutInterval = 15
+        let session = self.session
+        return try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                try await HTTPClient.load(session: session, request: request)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(15))
+                throw APIError.timedOut
+            }
+            do {
+                guard let first = try await group.next() else { throw APIError.transport("Empty response") }
+                group.cancelAll()
+                return first
+            } catch {
+                group.cancelAll()
+                throw error
+            }
+        }
+    }
+
+    private static func load(session: URLSession, request: URLRequest) async throws -> Data {
         let start = Date()
         do {
             let (data, response) = try await session.data(for: request)
@@ -69,6 +99,7 @@ struct HTTPClient: Sendable {
             switch e.code {
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed: throw APIError.offline
             case .cancelled: throw CancellationError()
+            case .timedOut: throw APIError.timedOut
             default: throw APIError.transport(e.localizedDescription)
             }
         }
